@@ -360,6 +360,12 @@ def simulate(strategy: Strategy, reqs: list[Request],
                                     strategy.draft_model)
     sim = _Sim(strategy=strategy, reqs=reqs, hw=hw, mspec=mspec, dv=dv,
                capacity_tokens=capacity)
+    #: 不随调度变化的那部分显存（权重 + 框架 + 草稿权重）。它在整个模拟里
+    #: 是常量，但 `vram_bytes` 每一步都会把它重算一遍 —— 那意味着每步多走
+    #: 两条函数链、其中一条还要查 `DRAFT_SPECS`。提到循环外，逐位不变。
+    static_vram = M.static_vram_bytes(hw, dv, strategy.draft_model)
+    kv_bytes_per_token = dv.kv_bytes_per_token
+    act_bytes_per_req = hw.activation_bytes_per_req
     sim.vram_peak = M.vram_bytes(hw, dv, 0, 0, strategy.draft_model)
 
     max_steps = MAX_STEPS_PER_REQ * max(1, len(reqs))
@@ -556,10 +562,12 @@ def simulate(strategy: Strategy, reqs: list[Request],
         # ---- 10. 记账 -------------------------------------------------
         kv_now = sum(r.kv_tokens() for r in sim.active)
         sim.kv_peak = max(sim.kv_peak, kv_now)
+        #: 与 `M.vram_bytes(hw, dv, kv_now, batch, draft)` 逐位等价：
+        #: 静态部分已经提前算好，这里只加上随步变化的 KV 与激活项。
         sim.vram_peak = max(
             sim.vram_peak,
-            M.vram_bytes(hw, dv, kv_now, max(1, len(sim.active)),
-                         strategy.draft_model),
+            static_vram + kv_now * kv_bytes_per_token
+            + act_bytes_per_req * max(1, len(sim.active)),
         )
         sim.steps.append(Step(t_s=sim.t, kind=kind,
                               batch=len(prefilling) + len(decoding),
