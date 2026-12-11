@@ -81,25 +81,61 @@ def iter_valid() -> Iterator[Strategy]:
             yield s
 
 
+#: 结构剪枝规则实际读取的维度。`space_stats` 只在这些维度上做笛卡尔积，
+#: 其余维度（优先级 / 等待上限 / KV 预算 / 准入）与规则无关，按**独立
+#: 维度**乘算即可。
+#:
+#: ⚠️ 这个集合与规则实现是**联动**的：若某条规则改成读取新维度，
+#: 这里必须同步，否则统计会漏算。兜底判据是
+#: `invariants.strategy_space_stats_are_computed` —— 它仍然做**全空间**
+#: 实际枚举，并把结果与这里逐数对比；漏算会让那条用例变红。
+_RULE_AXES: tuple[str, ...] = (
+    "batch_size", "continuous", "prefill_chunk", "decode_batch",
+    "spec_depth", "draft_model",
+)
+
+
 def space_stats() -> dict[str, Any]:
     """空间规模统计 —— 报告里「为什么必须搜索」的量化依据。
 
     ⚠️ **算出来，不写死。** 加一个维度取值就会变，硬编码的数字
     改一次配置就变成谎话（这是本工作区最忌讳的东西）。
+
+    ⚠️ 这里**不做全空间枚举**：全空间有 64.5 万个组合，而为每个组合
+    构造一个 `Strategy` 只为了跑三条结构规则是纯开销。三条规则只读
+    6 个维度（见 `_RULE_AXES`），所以枚举这 6 维（3360 组），
+    再把与规则无关的 4 维按乘积放大。结果与全枚举逐数相同，
+    由上面的对抗用例持续核对（它不依赖本函数的实现，走独立的全枚举）。
     """
-    raw = 0
+    axis_sizes = {k: len(AXIS_DOMAIN[k]) for k in AXIS_ORDER}
+    raw = 1
+    for n in axis_sizes.values():
+        raw *= n
+
+    other = 1
+    for k in AXIS_ORDER:
+        if k not in _RULE_AXES:
+            other *= axis_sizes[k]
+
+    #: 规则无关维取各自域的第一个值 —— 只要规则不读它们，取值无所谓。
+    base = {k: AXIS_DOMAIN[k][0] for k in AXIS_ORDER}
     kept = 0
     pruned_by: dict[str, int] = {name: 0 for name in STRUCTURE_RULES}
-    for s in iter_all():
-        raw += 1
-        bad = structure_violations(s)
+    for combo in itertools.product(*(AXIS_DOMAIN[k] for k in _RULE_AXES)):
+        fields = dict(base)
+        fields.update(zip(_RULE_AXES, combo))
+        bad = structure_violations(Strategy(**fields))
         if bad:
             for name in bad:
                 pruned_by[name] += 1
         else:
             kept += 1
+
+    kept *= other
+    for name in pruned_by:
+        pruned_by[name] *= other
     return {
-        "axis_sizes": {k: len(AXIS_DOMAIN[k]) for k in AXIS_ORDER},
+        "axis_sizes": axis_sizes,
         "raw_space": raw,
         "valid_space": kept,
         "pruned": raw - kept,
