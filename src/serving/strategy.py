@@ -67,17 +67,30 @@ def is_valid(s: Strategy) -> bool:
     return not structure_violations(s)
 
 
+#: `iter_all` 用位置参数构造 `Strategy`，所以字段顺序**必须**与
+#: `AXIS_ORDER` 一致。这条契约由 `schema` 的模块文档声明；这里在
+#: import 时把它变成一条会立刻炸的判据 —— 位置构造一旦错位，
+#: 会把 `batch_size` 装成 `continuous` 之类的值，且**不会报错**。
+if tuple(Strategy.__dataclass_fields__) != AXIS_ORDER:  # pragma: no cover
+    raise RuntimeError("Strategy 字段顺序与 AXIS_ORDER 不一致："
+                       f"{tuple(Strategy.__dataclass_fields__)} != {AXIS_ORDER}")
+
+
 def iter_all() -> Iterator[Strategy]:
-    """**未剪枝**的笛卡尔积（顺序确定：按 `AXIS_ORDER` 与列表顺序）。"""
-    keys = list(AXIS_ORDER)
-    for combo in itertools.product(*(AXIS_DOMAIN[k] for k in keys)):
-        yield Strategy(**dict(zip(keys, combo)))
+    """**未剪枝**的笛卡尔积（顺序确定：按 `AXIS_ORDER` 与列表顺序）。
+
+    ⚠️ 用位置参数构造（`Strategy(*combo)`）而不是 `Strategy(**dict(...))`：
+    后者每个组合都要建字典、查关键字再解包。全空间 64.5 万组合下，
+    那一步就是可观的开销，而字段顺序已由上面的 import 时判据锁死。
+    """
+    for combo in itertools.product(*(AXIS_DOMAIN[k] for k in AXIS_ORDER)):
+        yield Strategy(*combo)
 
 
 def iter_valid() -> Iterator[Strategy]:
     """剪枝后的空间。**顺序与 `iter_all` 一致**（只是过滤）。"""
     for s in iter_all():
-        if is_valid(s):
+        if not structure_violations(s):
             yield s
 
 
