@@ -77,18 +77,33 @@ class HardwareSpec:
     framework_bytes: float
     activation_bytes_per_req: float
     note: str = ""
+    #: 派生常量：每次访问都重算 `×1e9` / `×1e12` / `×1e-6` 是热循环里的
+    #: 纯浪费（模拟要跑上百万步，每步会读它们好几次）。这里在构造时
+    #: 算一次；乘积是确定性的，结果与现算**逐位相同**。
+    #: 私有字段不参与 `to_dict()`，所以产物形状不变。
+    _bandwidth_bytes_per_s: float = 0.0
+    _peak_flops_per_s: float = 0.0
+    _launch_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_bandwidth_bytes_per_s",
+                           self.mem_bandwidth_gbps * 1e9)
+        object.__setattr__(self, "_peak_flops_per_s",
+                           self.peak_flops_tf * 1e12)
+        object.__setattr__(self, "_launch_s",
+                           self.launch_overhead_us * 1e-6)
 
     @property
     def bandwidth_bytes_per_s(self) -> float:
-        return self.mem_bandwidth_gbps * 1e9
+        return self._bandwidth_bytes_per_s
 
     @property
     def peak_flops_per_s(self) -> float:
-        return self.peak_flops_tf * 1e12
+        return self._peak_flops_per_s
 
     @property
     def launch_s(self) -> float:
-        return self.launch_overhead_us * 1e-6
+        return self._launch_s
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -295,6 +310,24 @@ def draft_step_s(hw: HardwareSpec, m: ModelSpec, dv: Derived,
     return _roofline(hw, flops, moved)
 
 
+@lru_cache(maxsize=64)
+def _expected_accepted(alpha: float, depth: int) -> float:
+    """`expected_accepted` 的纯函数内核（**按 α 缓存**）。
+
+    ⚠️ 缓存键里必须带 `alpha`，不能只按 `(draft, depth)` 缓。理由是
+    `expectations._alpha_sensitivity` 会**临时改写** `DRAFT_SPECS` 里的 α
+    再重跑推荐策略（那是本项目唯一一次真的改这张表）。若按 `draft` 缓存，
+    改表之后的四次扫描会全部命中旧值 —— α 敏感性那一行会变成
+    四条**逐位相同**的读数，而它看起来完全正常（跨度 0%）。
+    带 α 做键时，改表天然使缓存失效，不需要任何手工清缓存。
+    """
+    if depth <= 0 or alpha <= 0.0:
+        return 1.0
+    if alpha >= 1.0:
+        return float(depth + 1)
+    return (1.0 - alpha ** (depth + 1)) / (1.0 - alpha)
+
+
 def expected_accepted(draft: str, depth: int) -> float:
     """投机解码一轮的**期望接受 token 数**。
 
@@ -306,11 +339,7 @@ def expected_accepted(draft: str, depth: int) -> float:
     if depth <= 0:
         return 1.0
     _ratio, alpha = DRAFT_SPECS[draft]
-    if alpha <= 0.0:
-        return 1.0
-    if alpha >= 1.0:
-        return float(depth + 1)
-    return (1.0 - alpha ** (depth + 1)) / (1.0 - alpha)
+    return _expected_accepted(float(alpha), int(depth))
 
 
 def speculative_token_s(hw: HardwareSpec, m: ModelSpec, dv: Derived,
