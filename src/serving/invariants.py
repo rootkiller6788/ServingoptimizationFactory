@@ -548,10 +548,17 @@ def _space_stats(ctx: dict[str, Any]) -> tuple[bool, str]:
         n_raw *= len(values)
     if int(stats["raw_space"]) != n_raw:
         return False, f"raw_space {stats['raw_space']} ≠ 维度乘积 {n_raw}"
-    n_valid = sum(1 for _ in strat.iter_valid())
+    #: ⚠️ 一次全枚举同时统计总数与合法数。原先分别跑 `iter_valid()` 与
+    #: `iter_all()`，等于把同一份 64.5 万组合的空间**枚举了两遍**；
+    #: 判据本身（统计值必须等于实际枚举结果）不因此改变。
+    n_all = 0
+    n_valid = 0
+    for s in strat.iter_all():
+        n_all += 1
+        if not strat.structure_violations(s):
+            n_valid += 1
     if int(stats["valid_space"]) != n_valid:
         return False, f"valid_space {stats['valid_space']} ≠ 实际枚举 {n_valid}"
-    n_all = sum(1 for _ in strat.iter_all())
     if n_all != n_raw:
         return False, f"iter_all 产出 {n_all} ≠ {n_raw}"
     return True, (f"raw {n_raw} / valid {n_valid} / "
