@@ -337,7 +337,8 @@ def _plan_step(sim: "_Sim", params: dict[str, Any]
 
 
 def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
-               decoding: list["_Run"], params: dict[str, Any]
+               decoding: list["_Run"], params: dict[str, Any],
+               accepted: float
                ) -> tuple[float, int, int]:
     """算这一步的耗时与产出的 token 数。
 
@@ -355,7 +356,10 @@ def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
     n_dec_rounds = len(decoding)
     depth = int(params["spec_depth"])
     draft = str(params["draft_model"])
-    accepted = M.expected_accepted(draft, depth) if n_dec_rounds else 0.0
+    #: `accepted` 由调用方传入 —— 它只取决于 (draft, depth)，而这两维
+    #: 在单次模拟里不变（控制器只调 `prefill_chunk`）。原先每步重算一次，
+    #: 结算处又再算一次；现在整次模拟算一次。取值逐位不变。
+    #: 注意 `accepted` 在 n_dec_rounds 为 0 时不参与计算，传什么值都一样。
 
     kv_now = sim.kv_actual
 
@@ -410,6 +414,11 @@ def simulate(strategy: Strategy, reqs: list[Request],
         "draft_model": strategy.draft_model,
         "kv_budget_mb": strategy.kv_budget_mb,
     }
+    #: 投机深度与草稿模型在单次模拟里是常量（控制器只动 `prefill_chunk`），
+    #: 所以期望接受数只算一次。原先 `_step_cost` 与结算各算一次/步。
+    accepted_float = M.expected_accepted(str(strategy.draft_model),
+                                         int(strategy.spec_depth))
+    accepted_int = int(round(accepted_float))
 
     for _step_i in range(max_steps):
         # ---- 1. 到达 -------------------------------------------------
@@ -557,7 +566,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
 
         # ---- 8. 执行一步 ---------------------------------------------
         step_s, n_pre, n_dec = _step_cost(sim, prefilling, decoding,
-                                          live_params)
+                                          live_params, accepted_float)
         t_end = sim.t + step_s
 
         kind = ("mixed" if prefilling and decoding
@@ -571,9 +580,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
         sim.sum_batch += len(prefilling) + len(decoding)
 
         # ---- 9. 结算 -------------------------------------------------
-        depth = int(live_params["spec_depth"])
-        draft = str(live_params["draft_model"])
-        accepted = int(round(M.expected_accepted(draft, depth)))
+        accepted = accepted_int
 
         for r, take in prefilling:
             r.prompt_left -= take
