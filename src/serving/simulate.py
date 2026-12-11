@@ -93,6 +93,10 @@ class _Sim:
     t: float = 0.0
     idx: int = 0
     queue: list[Request] = field(default_factory=list)
+    #: 队列是否仍按当前策略的排序键有序。只有**追加新到达**会破坏它；
+    #: `_admit` 里淘汰元素、`_reject_expired` 里过滤都保持相对顺序。
+    #: 没有新到达的步里重新 sort 一遍是纯浪费 —— 而 `_admit` 每步都跑。
+    queue_sorted: bool = True
     active: list[_Run] = field(default_factory=list)
     static_batch: list[_Run] | None = None
 
@@ -226,7 +230,9 @@ def _admit(sim: "_Sim", budget_frac: float = 1.0,
     cap = int(strategy.batch_size if batch_cap is None else batch_cap)
     admitted: list[_Run] = []
     limit = int(sim.capacity_tokens * budget_frac)
-    sim.queue.sort(key=sim.sort_key)
+    if not sim.queue_sorted:
+        sim.queue.sort(key=sim.sort_key)
+        sim.queue_sorted = True
 
     committed = sim.kv_committed
     rest: list[Request] = []
@@ -399,6 +405,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
         while sim.idx < len(reqs) and reqs[sim.idx].arrival_s <= sim.t + EPS:
             sim.queue.append(reqs[sim.idx])
             sim.idx += 1
+            sim.queue_sorted = False
 
         # ---- 1b. 回收已完成的（必须在组批之前）----------------------
         # ⚠️ 这一步不能省、也不能只放在步尾：`_plan_step` 看到的是
