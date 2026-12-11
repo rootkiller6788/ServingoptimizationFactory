@@ -107,6 +107,17 @@ class _Sim:
     n_decode_stalled: int = 0
     n_rejected: int = 0
     n_overflow: int = 0
+    #: ---- 增量维护的 KV 两本账 ----------------------------------------
+    #: `kv_actual` = Σ `r.kv_tokens()`（已写入 KV 的 token）
+    #: `kv_committed` = Σ `prompt + output`（已承诺的 KV）
+    #:
+    #: ⚠️ 这两个量原先每步被 `_actual_tokens` / `_committed_tokens` 重算
+    #: 多次，每次都是 O(active) 求和。一次模拟有上万步，而它们只在
+    #: 「准入 / 结算 / 回收」三个时刻变化 —— 在变化点增量更新，
+    #: 读取时就是 O(1)。token 都是整数，加减**精确无舍入**，
+    #: 所以读数与逐次求和逐位相同。
+    kv_actual: int = 0
+    kv_committed: int = 0
     n_prefill_steps: int = 0
     n_decode_steps: int = 0
     n_mixed_steps: int = 0
@@ -170,6 +181,9 @@ def _retire_done(sim: "_Sim", t_done: float) -> list["_Run"]:
             if r.prompt_left == 0 and r.generated >= r.req.output_len]
     for r in done:
         sim.active.remove(r)
+        #: 回收时把这两个请求从两本 KV 账里扣掉（token 为整数，精确）
+        sim.kv_actual -= r.kv_tokens()
+        sim.kv_committed -= r.req.prompt_len + r.req.output_len
         sim.outcomes.append(ReqOutcome(
             rid=r.req.rid, ttft_s=r.ttft_s, finish_s=t_done,
             output_tokens=min(r.generated, r.req.output_len),
@@ -214,7 +228,7 @@ def _admit(sim: "_Sim", budget_frac: float = 1.0,
     limit = int(sim.capacity_tokens * budget_frac)
     sim.queue.sort(key=sim.sort_key)
 
-    committed = _committed_tokens(sim)
+    committed = sim.kv_committed
     rest: list[Request] = []
 
     for req in sim.queue:
@@ -240,6 +254,7 @@ def _admit(sim: "_Sim", budget_frac: float = 1.0,
 
     sim.queue = rest
     sim.active.extend(admitted)
+    sim.kv_committed = committed
     return admitted
 
 
@@ -325,7 +340,7 @@ def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
     draft = str(params["draft_model"])
     accepted = M.expected_accepted(draft, depth) if n_dec_rounds else 0.0
 
-    kv_now = _actual_tokens(sim)
+    kv_now = sim.kv_actual
 
     pre_part = 0.0
     if n_pre > 0:
@@ -402,7 +417,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
             t_next = reqs[sim.idx].arrival_s
             gap_s = max(0.0, t_next - sim.t)
             sim.steps.append(Step(t_s=sim.t, kind="idle", batch=0,
-                                  kv_tokens=_actual_tokens(sim),
+                                  kv_tokens=sim.kv_actual,
                                   us=gap_s * 1e6))
             sim.n_idle_steps += 1
             sim.t = t_next
@@ -414,7 +429,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
                 "t_s": sim.t,
                 "queue_len": len(sim.queue),
                 "n_active": len(sim.active),
-                "kv_used": _actual_tokens(sim),
+                "kv_used": sim.kv_actual,
                 "kv_capacity": sim.capacity_tokens,
                 "n_done": len(sim.outcomes),
                 "n_stalled": sim.n_decode_stalled,
@@ -477,7 +492,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
             # 让它落到下面的空转步分支：那里会推进时间，把「等待」真的算进去。
 
         # ---- 7. KV 背压：decode 名额受 KV 剩余量限制 -----------------
-        kv_committed = _actual_tokens(sim)
+        kv_committed = sim.kv_actual
         decoding_ok: list[_Run] = []
         for r in decoding:
             if kv_committed + 1 <= sim.capacity_tokens:
@@ -489,7 +504,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
 
         # prefill 也受 KV 限制（按本步实际推进的 token 数检查）
         prefilling_ok: list[tuple[_Run, int]] = []
-        kv_run = _actual_tokens(sim)
+        kv_run = sim.kv_actual
         for r, take in prefilling:
             if kv_run + take <= sim.capacity_tokens:
                 prefilling_ok.append((r, take))
@@ -507,13 +522,13 @@ def simulate(strategy: Strategy, reqs: list[Request],
                     f"连续 {sim.idle_streak} 步无事可做（策略 {strategy.sid}）：\n"
                     f"  active={len(sim.active)} queue={len(sim.queue)} "
                     f"idx={sim.idx}/{len(reqs)}\n"
-                    f"  actual_kv={_actual_tokens(sim)} "
-                    f"committed={_committed_tokens(sim)} cap={sim.capacity_tokens}\n"
+                    f"  actual_kv={sim.kv_actual} "
+                    f"committed={sim.kv_committed} cap={sim.capacity_tokens}\n"
                     f"  states(prompt_left,generated,out,prompt)="
                     f"{[(r.prompt_left, r.generated, r.req.output_len, r.req.prompt_len) for r in sim.active[:6]]}"
                 )
             sim.steps.append(Step(t_s=sim.t, kind="idle", batch=0,
-                                  kv_tokens=_actual_tokens(sim),
+                                  kv_tokens=sim.kv_actual,
                                   us=sim.hw.launch_s * 1e6))
             sim.n_idle_steps += 1
             sim.t += max(sim.hw.launch_s, 1e-4)
@@ -544,13 +559,16 @@ def simulate(strategy: Strategy, reqs: list[Request],
 
         for r, take in prefilling:
             r.prompt_left -= take
+            sim.kv_actual += take
             if r.prompt_left == 0 and r.ttft_s is None:
                 # 首 token 在 prefill 完成的那一刻产出
                 r.ttft_s = t_end
                 r.generated += 1
+                sim.kv_actual += 1
 
         for r in decoding:
             r.generated += accepted
+            sim.kv_actual += accepted
             if r.ttft_s is None:
                 r.ttft_s = t_end
 
@@ -560,7 +578,8 @@ def simulate(strategy: Strategy, reqs: list[Request],
         sim.pending_lat = [t_end - r.req.arrival_s for r in done_now]
 
         # ---- 10. 记账 -------------------------------------------------
-        kv_now = sum(r.kv_tokens() for r in sim.active)
+        #: 增量账本在结算与回收后正好等于「剩余 active 的 kv_tokens 之和」。
+        kv_now = sim.kv_actual
         sim.kv_peak = max(sim.kv_peak, kv_now)
         #: 与 `M.vram_bytes(hw, dv, kv_now, batch, draft)` 逐位等价：
         #: 静态部分已经提前算好，这里只加上随步变化的 KV 与激活项。
@@ -582,8 +601,8 @@ def simulate(strategy: Strategy, reqs: list[Request],
             f"模拟超过 {max_steps} 步未结束（策略 {strategy.sid}）\n"
             f"  t={sim.t:.1f} active={len(sim.active)} "
             f"queue={len(sim.queue)} idx={sim.idx}/{len(reqs)}\n"
-            f"  actual_kv={_actual_tokens(sim)} "
-            f"committed={_committed_tokens(sim)} cap={sim.capacity_tokens}\n"
+            f"  actual_kv={sim.kv_actual} "
+            f"committed={sim.kv_committed} cap={sim.capacity_tokens}\n"
             f"  done={len(sim.outcomes)} idle={sim.n_idle_steps} "
             f"stall={sim.n_decode_stalled} blk={sim.n_admission_blocked} "
             f"ovf={sim.n_overflow} rej={sim.n_rejected}\n"
