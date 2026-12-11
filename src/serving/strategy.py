@@ -162,6 +162,15 @@ def space_stats() -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+#: 各维度按 `str(value)` 排序后的取值表 —— 与 `Rng.weighted_choice`
+#: 内部的 `sorted(zip(...), key=lambda p: str(p[0]))` **完全同一顺序**。
+#: `random_strategy` 的权重恒为 1，于是 `weighted_choice` 的累积扫描
+#: 等价于在这张排序表上取 `int(u × n)`：一次 `random()`、零排序、零字典。
+_UNIFORM_DOMAINS: dict[str, tuple[Any, ...]] = {
+    k: tuple(sorted(AXIS_DOMAIN[k], key=str)) for k in AXIS_ORDER
+}
+
+
 def random_strategy(rng: Rng, max_tries: int = 64) -> Strategy:
     """均匀随机抽一条**结构合法**的策略（拒绝采样）。
 
@@ -170,11 +179,17 @@ def random_strategy(rng: Rng, max_tries: int = 64) -> Strategy:
     于是「随机基线」不再是均匀随机的，而随机基线正是搜索器的对照组。
     `max_tries` 是保险丝：剪枝率再高也不至于 64 次全失败，
     真失败了说明剪枝规则写错了，此时抛异常比静默返回一条非法策略好。
+
+    ⚠️ 抽样走 `_UNIFORM_DOMAINS` 的索引路径，与原先的
+    `rng.weighted_choice(domain, [1.0]*n)` **消耗同样一次 `random()`、
+    返回同样的值**：权重全为 1 时，累积阈值就是 `1/n` 的整数倍，
+    首个满足 `u·n < k+1` 的 k 正是 `int(u·n)`（排序表上的下标）。
+    因此搜索器看到的候选序列逐位不变。
     """
     for _ in range(max_tries):
-        s = Strategy(**{k: rng.weighted_choice(list(AXIS_DOMAIN[k]),
-                                               [1.0] * len(AXIS_DOMAIN[k]))
-                        for k in AXIS_ORDER})
+        s = Strategy(*(_UNIFORM_DOMAINS[k][int(rng.random()
+                                              * len(_UNIFORM_DOMAINS[k]))]
+                       for k in AXIS_ORDER))
         if is_valid(s):
             return s
     raise RuntimeError(
