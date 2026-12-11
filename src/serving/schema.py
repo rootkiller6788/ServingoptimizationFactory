@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Iterable, Sequence
 
 #: 策略维度的**唯一**顺序定义（`sid` / `describe` / 枚举都按它）
@@ -166,12 +167,13 @@ class Strategy:
 
     @property
     def sid(self) -> str:
-        """稳定 id。按 `AXIS_ORDER` 拼接，**不含**派生量。"""
-        parts: list[str] = []
-        for key in AXIS_ORDER:
-            value = getattr(self, key)
-            parts.append(_fmt_axis(value))
-        return "s:" + "|".join(parts)
+        """稳定 id。按 `AXIS_ORDER` 拼接，**不含**派生量。
+
+        ⚠️ 走缓存：`Strategy` 是冻结的（`frozen=True`），同一组维度值
+        永远给出同一个 id。搜索器对每个候选都要算它（去重 / 日志 / 排序），
+        而字符串拼接是纯开销。缓存键是**维度值元组**，不依赖对象身份。
+        """
+        return _sid_of(tuple(getattr(self, key) for key in AXIS_ORDER))
 
     def to_dict(self) -> dict[str, Any]:
         out = {k: getattr(self, k) for k in AXIS_ORDER}
@@ -209,6 +211,16 @@ def _fmt_axis(value: Any) -> str:
     if isinstance(value, float):
         return f"{value:g}"
     return str(value)
+
+
+@lru_cache(maxsize=65536)
+def _sid_of(values: tuple[Any, ...]) -> str:
+    """`Strategy.sid` 的缓存内核。键是维度值元组（`Strategy` 冻结 ⇒ 纯函数）。
+
+    上限 65536：一次搜索的独立候选在数万量级，命中率足够；
+    再大也只是把永远不再出现的候选留在内存里。
+    """
+    return "s:" + "|".join(_fmt_axis(v) for v in values)
 
 
 # --------------------------------------------------------------------------

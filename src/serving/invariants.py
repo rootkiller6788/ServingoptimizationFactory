@@ -1019,8 +1019,14 @@ def self_test(ctx: dict[str, Any]) -> dict[str, Any]:
     # --- 6. sid 拼形：让 _fmt_axis 先判 int（于是 True → "1"）---
     import serving.schema as _schema
     with _patched(_schema, "_fmt_axis", _bool_blind_fmt()):
+        #: ⚠️ `Strategy.sid` 有缓存。若不清空，坏 `_fmt_axis` 会被
+        #: 「这一步之前已经算过同一个 sid」的缓存命中绕过 ——
+        #: 元用例会**恒绿**。缓存本身遮蔽了故障，所以必须在注入前清一次。
+        _schema._sid_of.cache_clear()
         ok, d = run_case("sid_format_distinguishes_bool_from_int")
         record("sid_format_distinguishes_bool_from_int", ok, d)
+    #: 清掉用坏实现算出的毒化条目，避免污染后续用例。
+    _schema._sid_of.cache_clear()
 
     # --- 7. 支配：让 dominates 恒为 False ---
     with _patched(pareto, "dominates", lambda a, b: False):
