@@ -272,7 +272,8 @@ def _adaptive_experiment(ev: _Evaluator, bases: list[tuple[str, Strategy]],
 
 
 def _chunk_ablation(rec: Trial | None, feas: list[Trial], reqs: list[Any],
-                    hw: Any, ms: Any, dv: Any, cfg: dict[str, Any]
+                    hw: Any, ms: Any, dv: Any, cfg: dict[str, Any],
+                    known: dict[str, Trial] | None = None
                     ) -> dict[str, Any] | None:
     """受控 A/B：固定其余 9 维，只扫 `prefill_chunk`。
 
@@ -295,10 +296,19 @@ def _chunk_ablation(rec: Trial | None, feas: list[Trial], reqs: list[Any],
     chunks = AXIS_DOMAIN["prefill_chunk"]
     p99: dict[str, float] = {}
     thr: dict[str, float] = {}
+    #: 搜索阶段已经在**同一条请求流、同一份配置**下评估过的策略，
+    #: 其指标是确定性的，可以直接复用 —— 重跑只会花同样的时间得到同样的数。
+    #: 推荐策略本身必然在已知集合里（它就是搜索产出的 trial），
+    #: 其余 chunk 变体命中与否取决于搜索是否恰好走过。
+    known = known or {}
     for c in chunks:
         s = replace(base, prefill_chunk=int(c))
-        trace = simulate.simulate(s, reqs, hw, ms, dv, cfg)
-        m = metrics_mod.compute(trace, s, hw, dv, cfg, reqs)
+        hit = known.get(s.sid)
+        if hit is not None:
+            m = hit.metrics
+        else:
+            trace = simulate.simulate(s, reqs, hw, ms, dv, cfg)
+            m = metrics_mod.compute(trace, s, hw, dv, cfg, reqs)
         p99[str(c)] = m.p99_e2e_ms
         thr[str(c)] = m.throughput_tps
     full = p99.get("0")
@@ -450,7 +460,8 @@ def run(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     #: 配成对的组数是 **0** —— 也就是说产物里根本不存在受控对照。
     #: 没有受控对照时，「两组各自的最优」比出来的是「两组各自能调到
     #: 多好」，不是「chunk 的效应」。这是**口径**问题，不是精度问题。
-    chunk_ablation = _chunk_ablation(rec, feas, reqs, hw, ms, dv, cfg)
+    chunk_ablation = _chunk_ablation(rec, feas, reqs, hw, ms, dv, cfg,
+                                     known=ev.cache)
     sid_unique = (len({t.strategy.sid for t in all_trials})
                   / len(all_trials)) if all_trials else 0.0
     baseline_hv = next((r["hypervolume"] for r in search_rows
