@@ -180,9 +180,21 @@ def _retire_done(sim: "_Sim", t_done: float) -> list["_Run"]:
     代码走「空转步」分支 `continue`，而回收在 `continue` **之后** ——
     于是那些已完成的请求永远不被回收，每一步都在空转，模拟永不终止。
     抽成独立函数、在循环开头也调一次，从结构上消掉这类顺序依赖。
+
+    ⚠️ 这个函数**每步被调用两次**，而绝大多数调用里没有任何请求完成。
+    这里用惰性列表：第一次真的发现完成项时才分配，空 active 直接返回。
+    回收顺序与逐项行为保持不变。
     """
-    done = [r for r in sim.active
-            if r.prompt_left == 0 and r.generated >= r.req.output_len]
+    if not sim.active:
+        return []
+    done: list["_Run"] | None = None
+    for r in sim.active:
+        if r.prompt_left == 0 and r.generated >= r.req.output_len:
+            if done is None:
+                done = []
+            done.append(r)
+    if done is None:
+        return []
     for r in done:
         sim.active.remove(r)
         #: 回收时把这两个请求从两本 KV 账里扣掉（token 为整数，精确）
