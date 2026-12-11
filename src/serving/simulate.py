@@ -265,21 +265,32 @@ def _admit(sim: "_Sim", budget_frac: float = 1.0,
 
 
 def _reject_expired(sim: _Sim) -> None:
-    """排队超过 `max_wait_ms` 的请求被拒绝（超时丢弃）。"""
+    """排队超过 `max_wait_ms` 的请求被拒绝（超时丢弃）。
+
+    ⚠️ 绝大多数步里**一条都不会过期**，而原实现每步都分配一个 `keep`
+    列表并把整个队列复制一遍。这里改成「惰性复制」：只有真的出现过期时
+    才复制一次前缀；没有过期就零分配。语义（队列顺序、outcome 顺序、
+    计数）与逐条复制完全一致。
+    """
+    if not sim.queue:
+        return
     limit_s = sim.strategy.max_wait_ms / 1000.0
     if not math.isfinite(limit_s) or limit_s >= 1e6:
         return
-    keep: list[Request] = []
-    for req in sim.queue:
+    keep: list[Request] | None = None
+    for i, req in enumerate(sim.queue):
         if sim.t - req.arrival_s > limit_s + EPS:
+            if keep is None:
+                keep = sim.queue[:i]
             sim.outcomes.append(ReqOutcome(
                 rid=req.rid, ttft_s=None, finish_s=None, output_tokens=0,
                 preempted=0, rejected=True, _arrival=req.arrival_s,
             ))
             sim.n_rejected += 1
-        else:
+        elif keep is not None:
             keep.append(req)
-    sim.queue = keep
+    if keep is not None:
+        sim.queue = keep
 
 
 def _plan_step(sim: "_Sim", params: dict[str, Any]
