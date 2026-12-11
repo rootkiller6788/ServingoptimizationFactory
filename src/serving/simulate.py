@@ -337,8 +337,7 @@ def _plan_step(sim: "_Sim", params: dict[str, Any]
 
 
 def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
-               decoding: list["_Run"], params: dict[str, Any],
-               accepted: float
+               decoding: list["_Run"], spec: M.SpecCost
                ) -> tuple[float, int, int]:
     """算这一步的耗时与产出的 token 数。
 
@@ -354,13 +353,8 @@ def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
 
     n_pre = sum(take for _r, take in prefilling)
     n_dec_rounds = len(decoding)
-    depth = int(params["spec_depth"])
-    draft = str(params["draft_model"])
-    #: `accepted` 由调用方传入 —— 它只取决于 (draft, depth)，而这两维
-    #: 在单次模拟里不变（控制器只调 `prefill_chunk`）。原先每步重算一次，
-    #: 结算处又再算一次；现在整次模拟算一次。取值逐位不变。
-    #: 注意 `accepted` 在 n_dec_rounds 为 0 时不参与计算，传什么值都一样。
-
+    #: `spec` 是 `(draft, depth)` 的成本常量，单次模拟内不变，由调用方
+    #: 预计算。逐位等价于原先每步重走一遍 `speculative_token_s`。
     kv_now = sim.kv_actual
 
     pre_part = 0.0
@@ -373,9 +367,8 @@ def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
         # 直接拿每-token 时间当步时间，会把投机解码的吞吐高估 `accepted` 倍
         # （2 倍上下）—— 正好是一个能让「投机深度越大越好」的假结论
         # 冒出来的偏差。所以这里必须乘回 `accepted`，还原成一轮的时间。
-        per_tok = M.speculative_token_s(
-            hw, sim.mspec, dv, draft, depth, n_dec_rounds, kv_now)
-        dec_part = per_tok * max(1.0, accepted)
+        per_tok = spec.per_token_s(n_dec_rounds, kv_now)
+        dec_part = per_tok * max(1.0, spec.accepted)
 
     base = hw.launch_s
     if n_pre > 0 and n_dec_rounds > 0:
@@ -384,7 +377,7 @@ def _step_cost(sim: "_Sim", prefilling: list[tuple["_Run", int]],
         step_s = max(pre_part, dec_part)
     step_s = max(step_s, 1e-9)
 
-    return step_s, n_pre, int(round(n_dec_rounds * accepted))
+    return step_s, n_pre, int(round(n_dec_rounds * spec.accepted))
 
 
 def simulate(strategy: Strategy, reqs: list[Request],
@@ -415,10 +408,12 @@ def simulate(strategy: Strategy, reqs: list[Request],
         "kv_budget_mb": strategy.kv_budget_mb,
     }
     #: 投机深度与草稿模型在单次模拟里是常量（控制器只动 `prefill_chunk`），
-    #: 所以期望接受数只算一次。原先 `_step_cost` 与结算各算一次/步。
-    accepted_float = M.expected_accepted(str(strategy.draft_model),
-                                         int(strategy.spec_depth))
-    accepted_int = int(round(accepted_float))
+    #: 所以投机成本的全部常量只算一次。原先每步都要重走
+    #: speculative_token_s → draft_step_s / decode_step_s → _roofline
+    #: 三层调用，并查 `DRAFT_SPECS`。
+    spec = M.spec_cost(hw, mspec, dv, strategy.draft_model,
+                       strategy.spec_depth)
+    accepted_int = int(round(spec.accepted))
 
     for _step_i in range(max_steps):
         # ---- 1. 到达 -------------------------------------------------
@@ -565,8 +560,7 @@ def simulate(strategy: Strategy, reqs: list[Request],
         sim.idle_streak = 0
 
         # ---- 8. 执行一步 ---------------------------------------------
-        step_s, n_pre, n_dec = _step_cost(sim, prefilling, decoding,
-                                          live_params, accepted_float)
+        step_s, n_pre, n_dec = _step_cost(sim, prefilling, decoding, spec)
         t_end = sim.t + step_s
 
         kind = ("mixed" if prefilling and decoding

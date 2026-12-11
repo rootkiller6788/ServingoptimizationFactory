@@ -342,6 +342,80 @@ def expected_accepted(draft: str, depth: int) -> float:
     return _expected_accepted(float(alpha), int(depth))
 
 
+@dataclass(frozen=True, slots=True)
+class SpecCost:
+    """投机 decode 单步成本的**预计算常量**（一次模拟内不变）。
+
+    ⚠️ 这不是第二份成本模型：它是 `decode_step_s` / `draft_step_s` /
+    `speculative_token_s` 里那些**与 (batch, kv_tokens) 无关的因子**
+    提前算好之后的同一条公式。乘除顺序逐项保持原样，所以结果与逐次调用
+    上述函数**逐位相同**（这也是它唯一的正确性判据）。
+    模拟每步都要算一次 decode 成本，而 `depth` / 草稿比例 / 硬件常量
+    在单次模拟里是常量 —— 把三层函数调用与字典查找压成一次方法调用。
+    """
+
+    depth: int
+    ratio: float
+    accepted: float
+    denom: float
+    launch: float
+    peak_eff: float
+    bandwidth: float
+    weight_bytes: float
+    kv_bytes_per_token: float
+    params: float
+    d_params: float
+    use_draft: bool
+
+    def per_token_s(self, batch: int, kv_tokens: int) -> float:
+        """每 token 的期望耗时（与 `speculative_token_s` 逐位一致）。"""
+        # ---- decode_step_s（目标模型验证）-----------------------------
+        # ⚠️ `decode_step_s` 对空批**单独**返回 0.0，而 `draft_step_s`
+        # 没有这条边界（空批仍要读一遍草稿权重）。两条边界必须分开保持。
+        if batch <= 0:
+            dec_s = 0.0
+        else:
+            flops = 2.0 * self.params * batch
+            moved = self.weight_bytes + kv_tokens * self.kv_bytes_per_token
+            dec_s = self.launch + max(flops / self.peak_eff,
+                                      moved / self.bandwidth)
+        if not self.use_draft:
+            return dec_s
+        # ---- draft_step_s（草稿模型前向）-----------------------------
+        if self.ratio <= 0:
+            draft_s = 0.0
+        else:
+            d_flops = 2.0 * self.d_params * batch
+            d_moved = ((self.weight_bytes
+                        + kv_tokens * self.kv_bytes_per_token) * self.ratio)
+            draft_s = self.launch + max(d_flops / self.peak_eff,
+                                        d_moved / self.bandwidth)
+        round_s = self.depth * draft_s
+        round_s += dec_s
+        return round_s / self.denom
+
+
+def spec_cost(hw: HardwareSpec, m: ModelSpec, dv: Derived,
+              draft: str, depth: int) -> SpecCost:
+    """把 `(硬件, 模型, 草稿, 深度)` 的常量压成 `SpecCost`（一次模拟一次）。"""
+    ratio, _alpha = DRAFT_SPECS[draft]
+    accepted = expected_accepted(draft, depth)
+    return SpecCost(
+        depth=int(depth),
+        ratio=float(ratio),
+        accepted=accepted,
+        denom=max(1e-9, accepted),
+        launch=hw.launch_s,
+        peak_eff=hw.peak_flops_per_s * hw.gpu_eff,
+        bandwidth=hw.bandwidth_bytes_per_s,
+        weight_bytes=dv.weight_bytes,
+        kv_bytes_per_token=dv.kv_bytes_per_token,
+        params=float(dv.params),
+        d_params=max(1.0, dv.params * ratio),
+        use_draft=(depth > 0 and draft != "none"),
+    )
+
+
 def speculative_token_s(hw: HardwareSpec, m: ModelSpec, dv: Derived,
                         draft: str, depth: int, batch: int,
                         kv_tokens: int) -> float:
@@ -351,12 +425,10 @@ def speculative_token_s(hw: HardwareSpec, m: ModelSpec, dv: Derived,
     ⚠️ 验证那一步**必须按目标模型的 batch 成本算**，不能按草稿模型 ——
     投机解码的收益全部来自「验证一次拿到多个 token」，
     如果验证被算便宜了，`depth` 越大越好的假结论就会冒出来。
+
+    实现委托给 `SpecCost`（唯一公式），这里保留单次调用的便捷入口。
     """
-    if depth <= 0 or draft == "none":
-        return decode_step_s(hw, dv, batch, kv_tokens)
-    round_s = depth * draft_step_s(hw, m, dv, draft, batch, kv_tokens)
-    round_s += decode_step_s(hw, dv, batch, kv_tokens)
-    return round_s / max(1e-9, expected_accepted(draft, depth))
+    return spec_cost(hw, m, dv, draft, depth).per_token_s(batch, kv_tokens)
 
 
 # --------------------------------------------------------------------------
