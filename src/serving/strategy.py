@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import itertools
+from functools import lru_cache
 from typing import Any, Iterator
 
 from .rng import Rng
@@ -234,19 +235,41 @@ def mutate(rng: Rng, s: Strategy, n_axes: int = 1) -> Strategy:
     return s
 
 
-def neighbors(s: Strategy) -> list[Strategy]:
-    """单维邻居（`n_axes=1` 的全部可能），顺序确定。"""
+@lru_cache(maxsize=4096)
+def _neighbors_of(values: tuple[Any, ...]) -> tuple[Strategy, ...]:
+    """`neighbors` 的缓存内核（按维度值元组）。策略冻结 ⇒ 纯函数。"""
     out: list[Strategy] = []
-    for key in AXIS_ORDER:
+    for i, key in enumerate(AXIS_ORDER):
         for value in AXIS_DOMAIN[key]:
-            if value == getattr(s, key):
+            if value == values[i]:
                 continue
-            fields = {k: getattr(s, k) for k in AXIS_ORDER}
-            fields[key] = value
-            cand = Strategy(**fields)
+            fields = list(values)
+            fields[i] = value
+            cand = Strategy(*fields)
             if is_valid(cand):
                 out.append(cand)
-    return out
+    return tuple(out)
+
+
+def neighbors(s: Strategy) -> list[Strategy]:
+    """单维邻居（`n_axes=1` 的全部可能），顺序确定。
+
+    ⚠️ 贝叶斯搜索器的候选池会**反复**对同一批种子策略取邻居
+    （池里每个邻居候选都要从某个种子算一遍）。这里按维度值缓存，
+    每次只复制一层外层列表；邻居集合本身是冻结策略，共享安全。
+    """
+    return list(_neighbors_of(tuple(getattr(s, k) for k in AXIS_ORDER)))
+
+
+@lru_cache(maxsize=65536)
+def _vector_of(values: tuple[Any, ...]) -> tuple[float, ...]:
+    """`to_vector` 的缓存内核（按维度值元组）。"""
+    vec: list[float] = []
+    for key, value in zip(AXIS_ORDER, values):
+        domain = AXIS_DOMAIN[key]
+        idx = domain.index(value)
+        vec.append(idx / max(1, len(domain) - 1))
+    return tuple(vec)
 
 
 def to_vector(s: Strategy) -> list[float]:
@@ -257,12 +280,7 @@ def to_vector(s: Strategy) -> list[float]:
     这是**编码引入的虚假几何**。贝叶斯搜索器必须在报告里
     声明它，否则「模型认为某维不重要」的结论可能只是编码的产物。
     """
-    vec: list[float] = []
-    for key in AXIS_ORDER:
-        domain = list(AXIS_DOMAIN[key])
-        idx = domain.index(getattr(s, key))
-        vec.append(idx / max(1, len(domain) - 1))
-    return vec
+    return list(_vector_of(tuple(getattr(s, k) for k in AXIS_ORDER)))
 
 
 def from_vector(vec: list[float]) -> Strategy:
