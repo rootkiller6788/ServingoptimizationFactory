@@ -1,0 +1,91 @@
+{
+ "acceptance": {
+  "max_adaptive_regret_pct": 15.0,
+  "max_duplicate_trials": 0,
+  "max_unaccounted_trials": 0,
+  "min_adaptive_comparisons": 4,
+  "min_controller_probes": 4,
+  "min_feasible": 12,
+  "min_frontier_points": 6,
+  "min_search_gain_vs_random": 0.75,
+  "min_sid_unique": 0.95
+ },
+ "adaptive": {
+  "enabled": true,
+  "growing_tol": 0.25,
+  "headroom_frac": 0.7,
+  "max_probes": 4,
+  "min_improve": 0.05,
+  "min_pairs": 3,
+  "min_queue_depth": 1.0,
+  "min_window_done": 5,
+  "probe_period": 6,
+  "window_steps": 24
+ },
+ "deployment": {
+  "hardware": "rtx4060-8g",
+  "model": "dense-3b"
+ },
+ "ladder": {
+  "latency_factors": [
+   1.0,
+   1.25,
+   1.5,
+   2.0,
+   3.0
+  ],
+  "vram_factors": [
+   1.0,
+   1.15,
+   1.3,
+   1.6,
+   2.0
+  ]
+ },
+ "paths": {
+  "hardware_dir": "data/hardware",
+  "models_dir": "data/models",
+  "out_dir": "out"
+ },
+ "search": {
+  "budget": 120,
+  "init_points": 24,
+  "searchers": [
+   "random",
+   "evolution",
+   "bayesian"
+  ],
+  "seed_offset": {
+   "bayesian": 2,
+   "evolution": 1,
+   "random": 0
+  }
+ },
+ "seed": 20261003,
+ "slo": {
+  "p99_e2e_ms_max": 4500.0,
+  "vram_mb_max": 6900.0
+ },
+ "workload": {
+  "arrival_rate": 3.0,
+  "n_requests": 600,
+  "output_len": {
+   "max": 192,
+   "min": 8,
+   "mu": 3.9,
+   "sigma": 0.5
+  },
+  "priority_mix": {
+   "0": 0.1,
+   "1": 0.6,
+   "2": 0.3
+  },
+  "prompt_len": {
+   "max": 2048,
+   "min": 32,
+   "mu": 5.8,
+   "sigma": 0.6
+  },
+  "warmup_frac": 0.15
+ }
+}

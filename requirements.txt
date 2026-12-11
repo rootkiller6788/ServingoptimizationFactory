@@ -1,0 +1,13 @@
+# 本项目的第三方依赖是**零**。
+#
+# 这不是洁癖，是一条可检验的设计约束：所有读数（TTFT / TPOT / P99 /
+# 吞吐 / VRAM）都来自解析成本模型，不需要 numpy 做数值、不需要
+# matplotlib 画图（图是手写 SVG）、不需要 pytest（核对走
+# `invariants.py` 的对抗用例，它随 `run` 一起跑）。
+#
+# ⚠️ 一个空的依赖清单很容易被误读成「忘了写」。所以这里显式写清楚：
+# **没有就是没有**。`out/lineage.json` 的 `environment.third_party_deps`
+# 也是空列表 —— 那是这条声明的可核对形式。
+#
+# 标准库用到的部分：hashlib / random / math / json / csv / dataclasses /
+# itertools / statistics / argparse / pathlib / os / platform / sys / time

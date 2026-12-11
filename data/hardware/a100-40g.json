@@ -1,0 +1,13 @@
+{
+  "name": "a100-40g",
+  "kind": "gpu",
+  "vram_mb": 40960,
+  "peak_flops_tf": 312.0,
+  "mem_bandwidth_gbps": 1555.0,
+  "launch_overhead_us": 5.0,
+  "gpu_eff": 0.78,
+  "kv_util": 0.95,
+  "framework_bytes": 380000000,
+  "activation_bytes_per_req": 2400000,
+  "note": "对照组：把显存约束放大 5 倍，用来检验「约束阶梯」是否真的在动 —— 如果换硬件后前沿一模一样，说明约束根本没 binding。"
+}
